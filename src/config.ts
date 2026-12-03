@@ -40,6 +40,7 @@ export const cfg = setupConfig({
     url: <string>'https://api.listenbrainz.org',
     apiKey: <string>'',
     useAppleMusicClientName: <boolean>true,
+    mbidEnrichmentEnabled: <boolean>true,
     enabled: <boolean>false,
 });
 

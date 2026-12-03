@@ -1,10 +1,11 @@
 import { defineCustomElement } from "./utils/CustomElement/apiCustomElement.ts";
-import { PluginAPI, useMusicKit } from "@ciderapp/pluginkit";
+import { PluginAPI } from "@ciderapp/pluginkit";
 import settings from "./components/settings.vue";
 import { customElementName } from "./utils";
 import config from './plugin.config.ts'
 import { createApp, h } from 'vue'
 import { createPinia } from "pinia";
+import { lookupMBIDs, MBIDLookupResult } from "./lib/musicbrainz.ts";
 
 import { useConfig } from "./config.ts";
 
@@ -26,9 +27,255 @@ export const CustomElements
     }),
 }
 
+type MediaItem = {
+    id?: string;
+    type?: string;
+    url?: string | { appleMusic?: string };
+    attributes?: Record<string, any>;
+};
+
+type ActiveTrack = {
+    key: string;
+    item: MediaItem;
+    listenedAt: number;
+    elapsedSeconds: number;
+    lastTickAt: number;
+    scrobbled: boolean;
+    mbidsPromise: Promise<MBIDLookupResult | null> | null;
+};
+
+let setupAlreadyRan = false;
+let activeTrack: ActiveTrack | null = null;
+
+function appleMusicStore(): any {
+    try {
+        return (globalThis as any).__PLUGINSYS__?.Stores?.appleMusicStore;
+    } catch (error) {
+        console.debug('[ListenBrainz] Apple Music store unavailable', error);
+        return null;
+    }
+}
+
+function nowPlayingItem(): MediaItem | null {
+    return (appleMusicStore()?.nowPlayingItem ?? null) as MediaItem | null;
+}
+
+function isPlaybackPlaying(): boolean {
+    return appleMusicStore()?.isPlaying !== false;
+}
+
+function attrsOf(item: MediaItem): Record<string, any> {
+    return item.attributes ?? {};
+}
+
+function numericId(value: unknown): string | null {
+    const text = String(value ?? '');
+    return /^\d+$/.test(text) ? text : null;
+}
+
+function trackKey(item: MediaItem): string | null {
+    const attrs = attrsOf(item);
+    const id = attrs.playParams?.catalogId ?? attrs.playParams?.id ?? item.id;
+    if (id) return String(id);
+    if (!attrs.name || !attrs.artistName) return null;
+    return `text:${attrs.artistName}|${attrs.name}|${attrs.albumName ?? ''}`;
+}
+
+function constructSongUrl(item: MediaItem): string | null {
+    const attrs = attrsOf(item);
+    if (typeof attrs.url === 'string' && attrs.url.startsWith('http')) return attrs.url;
+    if (typeof item.url === 'string' && item.url.startsWith('http')) return item.url;
+    if (typeof item.url === 'object' && item.url?.appleMusic) return item.url.appleMusic;
+
+    const playParams = attrs.playParams;
+    const catalogId = numericId(playParams?.catalogId);
+    if (catalogId) return `https://music.apple.com/jp/song/${catalogId}`;
+
+    if (playParams?.id && playParams.kind === 'song') {
+        const songId = numericId(String(playParams.id).split('/').pop());
+        if (songId) return `https://music.apple.com/jp/song/${songId}`;
+    }
+
+    const itemId = numericId(item.id);
+    if (itemId) return `https://music.apple.com/jp/song/${itemId}`;
+    if (attrs.isrc) return `https://music.apple.com/search?isrc=${encodeURIComponent(attrs.isrc)}`;
+    if (attrs.name && attrs.artistName) {
+        const query = encodeURIComponent(`${attrs.name} ${attrs.artistName}`);
+        return `https://music.apple.com/search?term=${query}`;
+    }
+    return null;
+}
+
+function buildTrackMetadata(item: MediaItem, clientName: string, mbids?: MBIDLookupResult | null) {
+    const attrs = attrsOf(item);
+    const additional_info: Record<string, any> = {
+        media_player: clientName,
+        submission_client: clientName,
+        submission_client_version: config.version,
+        music_service: 'music.apple.com',
+    };
+
+    if (attrs.durationInMillis) additional_info.duration_ms = attrs.durationInMillis;
+    const originUrl = constructSongUrl(item);
+    if (originUrl) additional_info.origin_url = originUrl;
+    if (attrs.trackNumber) additional_info.tracknumber = String(attrs.trackNumber);
+    if (attrs.isrc) additional_info.isrc = attrs.isrc;
+    if (Array.isArray(attrs.genreNames) && attrs.genreNames.length) additional_info.tags = attrs.genreNames;
+
+    if (mbids?.recording_mbid) additional_info.recording_mbid = mbids.recording_mbid;
+    if (mbids?.artist_mbids?.length) additional_info.artist_mbids = mbids.artist_mbids;
+    if (mbids?.release_mbid) additional_info.release_mbid = mbids.release_mbid;
+    if (mbids?.release_group_mbid) additional_info.release_group_mbid = mbids.release_group_mbid;
+
+    const track_metadata: Record<string, any> = {
+        additional_info,
+        artist_name: attrs.artistName || 'Unknown Artist',
+        track_name: attrs.name || 'Unknown Track',
+    };
+    if (attrs.albumName) track_metadata.release_name = attrs.albumName;
+    return track_metadata;
+}
+
+function listenBrainzUrl(path: string): string {
+    return `${useConfig().url.replace(/\/+$/, '')}${path}`;
+}
+
+async function submitListens(body: Record<string, any>): Promise<void> {
+    const cfg = useConfig();
+    if (!cfg.enabled || !cfg.apiKey) return;
+    const response = await fetch(listenBrainzUrl('/1/submit-listens'), {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Token ${cfg.apiKey}`,
+        },
+    });
+    if (!response.ok) {
+        console.debug('[ListenBrainz] submit-listens failed', response.status, await response.text().catch(() => ''));
+    }
+}
+
+function lookupForItem(item: MediaItem): Promise<MBIDLookupResult | null> | null {
+    const cfg = useConfig();
+    if (!cfg.mbidEnrichmentEnabled) return null;
+    const attrs = attrsOf(item);
+    if (!attrs.artistName || !attrs.name) return null;
+    return lookupMBIDs(attrs.artistName, attrs.name, attrs.albumName, attrs.isrc).catch(error => {
+        console.debug('[ListenBrainz] MBID lookup failed', error);
+        return null;
+    });
+}
+
+function timeout<T>(ms: number): Promise<T | null> {
+    return new Promise(resolve => setTimeout(() => resolve(null), ms));
+}
+
+async function waitForMBIDs(track: ActiveTrack, ms: number): Promise<MBIDLookupResult | null> {
+    if (!track.mbidsPromise) return null;
+    return Promise.race([track.mbidsPromise, timeout<MBIDLookupResult>(ms)]);
+}
+
+function clientName(): string {
+    return useConfig().useAppleMusicClientName ? 'Apple Music' : 'Cider';
+}
+
+async function submitNowPlaying(track: ActiveTrack): Promise<void> {
+    const post = (mbids: MBIDLookupResult | null) => submitListens({
+        listen_type: 'playing_now',
+        payload: [
+            {
+                track_metadata: buildTrackMetadata(track.item, clientName(), mbids),
+            },
+        ],
+    }).catch(error => console.debug('[ListenBrainz] playing_now submit failed', error));
+
+    const initialMbids = await waitForMBIDs(track, 1500);
+    if (activeTrack !== track) return;
+    await post(initialMbids);
+
+    if (!initialMbids && track.mbidsPromise) {
+        const mbids = await track.mbidsPromise;
+        if (activeTrack === track && mbids?.recording_mbid) await post(mbids);
+    }
+}
+
+function shouldScrobble(track: ActiveTrack): boolean {
+    const attrs = attrsOf(track.item);
+    const elapsedSeconds = track.elapsedSeconds;
+    const durationSeconds = Number(attrs.durationInMillis ?? 0) / 1000;
+    if (durationSeconds > 0 && durationSeconds < 30) return false;
+    const threshold = durationSeconds > 0 ? Math.min(durationSeconds * 0.5, 240) : 240;
+    return elapsedSeconds >= Math.max(30, threshold);
+}
+
+async function scrobbleTrack(track: ActiveTrack): Promise<void> {
+    if (track.scrobbled || !shouldScrobble(track)) return;
+    track.scrobbled = true;
+    const mbids = await waitForMBIDs(track, 8000);
+    await submitListens({
+        listen_type: 'single',
+        payload: [
+            {
+                listened_at: track.listenedAt,
+                track_metadata: buildTrackMetadata(track.item, clientName(), mbids),
+            },
+        ],
+    }).catch(error => {
+        track.scrobbled = false;
+        console.debug('[ListenBrainz] scrobble submit failed', error);
+    });
+}
+
+function startTrack(item: MediaItem, key: string): void {
+    const track: ActiveTrack = {
+        key,
+        item,
+        listenedAt: Math.floor(Date.now() / 1000),
+        elapsedSeconds: 0,
+        lastTickAt: Date.now(),
+        scrobbled: false,
+        mbidsPromise: lookupForItem(item),
+    };
+    activeTrack = track;
+    void submitNowPlaying(track);
+}
+
+function pollPlayback(): void {
+    if (!useConfig().enabled) return;
+    const item = nowPlayingItem();
+    const key = item ? trackKey(item) : null;
+
+    if (!item || !key) {
+        const ended = activeTrack;
+        activeTrack = null;
+        if (ended) void scrobbleTrack(ended);
+        return;
+    }
+
+    if (activeTrack?.key === key) {
+        const now = Date.now();
+        if (isPlaybackPlaying()) {
+            activeTrack.elapsedSeconds += Math.max(0, (now - activeTrack.lastTickAt) / 1000);
+        }
+        activeTrack.lastTickAt = now;
+        return;
+    }
+
+    const previous = activeTrack;
+    startTrack(item, key);
+    if (previous) void scrobbleTrack(previous);
+}
+
 export default {
     name: 'ListenBrainz',
     identifier: config.identifier,
+    ce_prefix: config.ce_prefix,
+    description: config.description,
+    version: config.version,
+    author: config.author,
+    repo: config.repo,
+    pluginKitVersion: '4.0.0',
     /**
      * Defining our custom settings panel element
      */
@@ -37,6 +284,9 @@ export default {
      * Initial setup function that is executed when the plugin is loaded
      */
     setup() {
+        if (setupAlreadyRan) return;
+        setupAlreadyRan = true;
+
         // Temp workaround
         // @ts-ignore
         window.__VUE_OPTIONS_API__ = true
@@ -45,186 +295,7 @@ export default {
             customElements.define(customElementName(_key), value)
         }
 
-        const musickit = useMusicKit();
-
-        let oldData: any = {};
-
-        function constructSongUrl(item: any) {
-            if (item.url && item.url.appleMusic) {
-              return item.url.appleMusic;
-            }
-            const playParams = item.attributes?.playParams;
-            if (playParams) {
-              if (playParams.catalogId && /^\d+$/.test(playParams.catalogId)) {
-                return `https://music.apple.com/jp/song/${playParams.catalogId}`;
-              }
-              if (playParams.id && playParams.kind === 'song') {
-                const songId = playParams.id.split('/').pop();
-                if (/^\d+$/.test(songId)) {
-                  return `https://music.apple.com/jp/song/${songId}`;
-                }
-              }
-            }
-            if (item.id && /^\d+$/.test(item.id)) {
-              return `https://music.apple.com/jp/song/${item.id}`;
-            }
-            if (item.attributes?.isrc) {
-              return `https://music.apple.com/search?isrc=${item.attributes.isrc}`;
-            }
-            if (item.attributes?.name && item.attributes?.artistName) {
-              const encodedQuery = encodeURIComponent(`${item.attributes.name} ${item.attributes.artistName}`);
-              return `https://music.apple.com/search?term=${encodedQuery}`;
-            }
-            return null;
-          }
-
-        /**
-         * Build track_metadata object from a MusicKit media item
-         * Extracts all available fields and conditionally includes them in the payload
-         */
-        function buildTrackMetadata(item: any, clientName: string) {
-            const attrs = item.attributes || {};
-            
-            // Build additional_info object with all available fields
-            const additional_info: any = {
-                media_player: clientName,
-                submission_client: clientName,
-                submission_client_version: config.version,
-                music_service: "music.apple.com",
-            };
-
-            // Add duration if available
-            if (attrs.durationInMillis) {
-                additional_info.duration_ms = attrs.durationInMillis;
-            }
-
-            // Add origin URL
-            const originUrl = constructSongUrl(item);
-            if (originUrl) {
-                additional_info.origin_url = originUrl;
-            }
-
-            // Add track number as string
-            if (attrs.trackNumber) {
-                additional_info.tracknumber = String(attrs.trackNumber);
-            }
-
-            // Add ISRC
-            if (attrs.isrc) {
-                additional_info.isrc = attrs.isrc;
-            }
-
-            // Add genre tags
-            if (attrs.genreNames && Array.isArray(attrs.genreNames) && attrs.genreNames.length > 0) {
-                additional_info.tags = attrs.genreNames;
-            }
-
-            // Build track_metadata object
-            const track_metadata: any = {
-                additional_info,
-                artist_name: attrs.artistName || "Unknown Artist",
-                track_name: attrs.name || "Unknown Track",
-            };
-
-            // Add release name (album)
-            if (attrs.albumName) {
-                track_metadata.release_name = attrs.albumName;
-            }
-
-            return track_metadata;
-        }
-
-        musickit.addEventListener('playbackStateDidChange', async () => {
-            const cfg = useConfig();
-            if (!cfg.enabled) return;
-            let currentOldData = oldData;
-            const currentItem = musickit.nowPlayingItem;
-
-            if (Object.keys(currentOldData).length === 0) return;
-
-            if (!currentItem && musickit.queue._nextPlayableItemIndex === -1) {
-                const clientName = cfg.useAppleMusicClientName ? "Apple Music" : "Cider";
-                const scrobble_data = {
-                    listen_type: "single",
-                    payload: [
-                    {
-                        listened_at: currentOldData.listenedAt,
-                        track_metadata: buildTrackMetadata(currentOldData, clientName),
-                    },
-                    ],
-                };
-
-                // Clear old data before POSTing as the await causes issues due to this event firing like 3 times in a row
-                oldData = {};
-                currentOldData = {};
-
-                const request = new Request(`${cfg.url}/1/submit-listens`, {
-                    method: "POST",
-                    body: JSON.stringify(scrobble_data),
-                    headers: {
-                        "Content-Type": "application/json",
-                        "Authorization": `Token ${cfg.apiKey}`,
-                    },
-                });
-
-                await fetch(request);
-            }
-        })
-
-        musickit.addEventListener('mediaItemStateDidChange', async () => {
-            const cfg = useConfig();
-            if (!cfg.enabled) return;
-            const currentOldData = oldData;
-            const currentItem = musickit.nowPlayingItem;
-
-            if (!currentItem) return;
-            if (Object.keys(currentOldData).length > 0 && currentItem.id === currentOldData.id) return;
-
-            oldData = musickit.nowPlayingItem;
-            oldData.listenedAt = Math.floor(new Date().getTime() / 1000);
-
-            const clientName = cfg.useAppleMusicClientName ? "Apple Music" : "Cider";
-            const playing_data = {
-                listen_type: "playing_now",
-                payload: [
-                  {
-                    track_metadata: buildTrackMetadata(currentItem, clientName),
-                  },
-                ],
-            };
-
-            const request = new Request(`${cfg.url}/1/submit-listens`, {
-                method: "POST",
-                body: JSON.stringify(playing_data),
-                headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Token ${cfg.apiKey}`,
-                },
-            });
-            await fetch(request);
-
-            if (Object.keys(currentOldData).length !== 0) {
-                const clientName = cfg.useAppleMusicClientName ? "Apple Music" : "Cider";
-                const scrobble_data = {
-                    listen_type: "single",
-                    payload: [
-                    {
-                        listened_at: currentOldData.listenedAt,
-                        track_metadata: buildTrackMetadata(currentOldData, clientName),
-                    },
-                    ],
-                };
-
-                const request2 = new Request(`${cfg.url}/1/submit-listens`, {
-                    method: "POST",
-                    body: JSON.stringify(scrobble_data),
-                    headers: {
-                        "Content-Type": "application/json",
-                        "Authorization": `Token ${cfg.apiKey}`,
-                    },
-                });
-                await fetch(request2);
-            }
-        })
+        window.setInterval(pollPlayback, 2000);
+        pollPlayback();
     },
 } as PluginAPI

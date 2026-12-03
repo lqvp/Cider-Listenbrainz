@@ -6,7 +6,7 @@ const cfg = useConfig();
 interface SettingField {
   label: string;
   type: 'checkbox' | 'text';
-  key: 'enabled' | 'useAppleMusicClientName' | 'url' | 'apiKey';
+  key: 'enabled' | 'useAppleMusicClientName' | 'mbidEnrichmentEnabled' | 'url' | 'apiKey';
   placeholder?: string;
 }
 
@@ -20,6 +20,11 @@ const generalSettings: SettingField[] = [
     label: 'Use Apple Music Client Name',
     type: 'checkbox',
     key: 'useAppleMusicClientName'
+  },
+  {
+    label: 'Enrich scrobbles with MusicBrainz IDs',
+    type: 'checkbox',
+    key: 'mbidEnrichmentEnabled'
   }
 ];
 

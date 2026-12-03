@@ -5,7 +5,7 @@ export default {
     identifier: 'ch.lqvp.listenbrainz',
     name: 'ListenBrainz-Custom',
     description: 'Plugin to submit listening data to ListenBrainz.',
-    version: '1.1.4',
+    version: '1.2.0',
     author: 'lqvp',
     repo: 'https://github.com/lqvp/cider-listenbrainz',
     entry: {
