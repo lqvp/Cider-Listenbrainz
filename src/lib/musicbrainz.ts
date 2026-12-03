@@ -126,12 +126,31 @@ function artistMBIDs(recording: RecordingSearchResult): string[] | undefined {
   return ids?.length ? ids : undefined;
 }
 
+function normalizeReleaseTitle(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 function matchingRelease(recording: RecordingSearchResult, albumName?: string) {
   const releases = recording.releases ?? [];
   if (!releases.length) return undefined;
   if (!albumName) return releases[0];
-  const normalizedAlbum = albumName.trim().toLowerCase();
-  return releases.find(release => release.title?.trim().toLowerCase() === normalizedAlbum) ?? releases[0];
+
+  const normalizedAlbum = normalizeReleaseTitle(albumName);
+  const exact = releases.find(release => normalizeReleaseTitle(release.title ?? '') === normalizedAlbum);
+  if (exact) return exact;
+
+  const contained = releases.find(release => {
+    const title = normalizeReleaseTitle(release.title ?? '');
+    return title.length > 0 && (
+      normalizedAlbum.startsWith(`${title} -`) ||
+      normalizedAlbum.startsWith(`${title} (`) ||
+      title.startsWith(`${normalizedAlbum} -`) ||
+      title.startsWith(`${normalizedAlbum} (`)
+    );
+  });
+  if (contained) return contained;
+
+  return releases.length === 1 ? releases[0] : undefined;
 }
 
 function resultFromRecording(recording: RecordingSearchResult, albumName?: string): MBIDLookupResult {
@@ -144,6 +163,19 @@ function resultFromRecording(recording: RecordingSearchResult, albumName?: strin
   };
 }
 
+async function lookupRecordingDetails(recordingMbid: string, albumName?: string): Promise<MBIDLookupResult | null> {
+  try {
+    const url = `https://musicbrainz.org/ws/2/recording/${encodeURIComponent(recordingMbid)}?fmt=json&inc=artist-credits+releases+release-groups`;
+    const response = await rateLimitedFetch(url);
+    if (!response.ok) return null;
+    const recording = await response.json() as RecordingSearchResult;
+    return resultFromRecording(recording, albumName);
+  } catch (error) {
+    console.debug('[ListenBrainz] MusicBrainz recording details lookup failed', error);
+    return null;
+  }
+}
+
 async function lookupByISRC(isrc: string, albumName?: string): Promise<MBIDLookupResult | null> {
   try {
     const url = `https://musicbrainz.org/ws/2/isrc/${encodeURIComponent(isrc)}?fmt=json`;
@@ -151,7 +183,8 @@ async function lookupByISRC(isrc: string, albumName?: string): Promise<MBIDLooku
     if (!response.ok) return null;
     const recordings = (await response.json()).recordings as RecordingSearchResult[] | undefined;
     const recording = recordings?.[0];
-    return recording ? resultFromRecording(recording, albumName) : null;
+    if (!recording) return null;
+    return await lookupRecordingDetails(recording.id, albumName);
   } catch (error) {
     console.debug('[ListenBrainz] MusicBrainz ISRC lookup failed', error);
     return null;
@@ -204,9 +237,14 @@ export async function lookupMBIDs(
   }
   if (!result) {
     result = await searchRecording(artistName, trackName, albumName);
+    if (!result && albumName) {
+      result = await searchRecording(artistName, trackName);
+    }
     if (result) source = 'text-search';
   }
 
-  storeCachedMBIDs(artistName, trackName, result, result ? source : 'none', albumName, isrc);
+  if (result) {
+    storeCachedMBIDs(artistName, trackName, result, source, albumName, isrc);
+  }
   return result;
 }
