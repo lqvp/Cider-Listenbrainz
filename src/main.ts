@@ -244,7 +244,10 @@ function startTrack(item: MediaItem, key: string): void {
 }
 
 function pollPlayback(): void {
-    if (!useConfig().enabled) return;
+    if (!useConfig().enabled) {
+        activeTrack = null;
+        return;
+    }
     const item = nowPlayingItem();
     const key = item ? trackKey(item) : null;
 
