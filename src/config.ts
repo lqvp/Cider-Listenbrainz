@@ -1,5 +1,5 @@
 import { Ref, ref, watch } from "vue";
-import { useCider } from "@ciderapp/pluginkit";
+import { saveConfig, useCider } from "@ciderapp/pluginkit";
 import { clone, merge } from 'lodash'
 import config from './plugin.config'
 
@@ -27,8 +27,15 @@ function setupConfig<T extends Record<string, any>>(defaults: T): Ref<T> {
 
     const cfgRef = ref(clone(appConfig['plugins'][identifier]));
 
+    let saveTimer: number | undefined;
     watch(cfgRef, (newVal) => {
         appConfig['plugins'][identifier] = newVal;
+        window.clearTimeout(saveTimer);
+        saveTimer = window.setTimeout(() => {
+            saveConfig().catch((error) => {
+                console.debug('[ListenBrainz] failed to save config', error);
+            });
+        }, 300);
     }, {
         deep: true,
     })
@@ -40,6 +47,7 @@ export const cfg = setupConfig({
     url: <string>'https://api.listenbrainz.org',
     apiKey: <string>'',
     useAppleMusicClientName: <boolean>true,
+    mbidEnrichmentEnabled: <boolean>true,
     enabled: <boolean>false,
 });
 

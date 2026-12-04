@@ -1,0 +1,5 @@
+allowBuilds:
+  '@ciderapp/pluginkit@https://codeload.github.com/ciderapp/pluginkit/tar.gz/ae5c92100ff7daa40049b1973e738cccbf6bd238': true
+  '@parcel/watcher@2.5.1': true
+  'esbuild@0.25.12': true
+  'esbuild@0.28.2': true
