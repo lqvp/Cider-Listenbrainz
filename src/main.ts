@@ -41,6 +41,7 @@ type ActiveTrack = {
     elapsedSeconds: number;
     lastTickAt: number;
     lastPositionSeconds: number | null;
+    wasPlaying: boolean;
     scrobbled: boolean;
     mbidsPromise: Promise<MBIDLookupResult | null> | null;
 };
@@ -241,13 +242,15 @@ async function scrobbleTrack(track: ActiveTrack): Promise<void> {
 
 function updateElapsed(track: ActiveTrack, now = Date.now()): void {
     const position = playbackPositionSeconds();
-    if (isPlaybackPlaying()) {
+    const playing = isPlaybackPlaying();
+    if (playing) {
         const attrs = attrsOf(track.item);
         const durationSeconds = Number(attrs.durationInMillis ?? 0) / 1000;
         track.elapsedSeconds += Math.max(0, (now - track.lastTickAt) / 1000);
         if (durationSeconds > 0) track.elapsedSeconds = Math.min(track.elapsedSeconds, durationSeconds);
     }
     track.lastTickAt = now;
+    track.wasPlaying = playing;
     if (position !== null) track.lastPositionSeconds = position;
 }
 
@@ -258,7 +261,9 @@ function finalizeElapsed(track: ActiveTrack, nextPositionSeconds: number | null)
     const durationSeconds = Number(attrs.durationInMillis ?? 0) / 1000;
     let credit = 0;
 
-    if (nextPositionSeconds !== null) {
+    if (!track.wasPlaying) {
+        credit = 0;
+    } else if (nextPositionSeconds !== null) {
         credit = Math.max(0, wallDelta - nextPositionSeconds);
     } else if (playbackEnded() && durationSeconds > 0 && track.lastPositionSeconds !== null) {
         credit = Math.max(0, durationSeconds - track.lastPositionSeconds);
@@ -278,6 +283,7 @@ function startTrack(item: MediaItem, key: string): void {
         elapsedSeconds: position !== null && position <= 3 ? position : 0,
         lastTickAt: Date.now(),
         lastPositionSeconds: position,
+        wasPlaying: isPlaybackPlaying(),
         scrobbled: false,
         mbidsPromise: lookupForItem(item),
     };
