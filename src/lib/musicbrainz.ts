@@ -27,7 +27,7 @@ interface RecordingSearchResult {
   }>;
 }
 
-const CACHE_KEY = 'ch.lqvp.listenbrainz/mbid-cache/v1';
+const CACHE_KEY = 'ch.lqvp.listenbrainz/mbid-cache/v2';
 const CACHE_TTL = 30 * 24 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 1000;
 const MIN_REQUEST_INTERVAL = 1100;
