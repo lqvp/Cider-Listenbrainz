@@ -40,6 +40,7 @@ type ActiveTrack = {
     listenedAt: number;
     elapsedSeconds: number;
     lastTickAt: number;
+    lastPositionSeconds: number | null;
     scrobbled: boolean;
     mbidsPromise: Promise<MBIDLookupResult | null> | null;
 };
@@ -62,6 +63,15 @@ function nowPlayingItem(): MediaItem | null {
 
 function isPlaybackPlaying(): boolean {
     return appleMusicStore()?.isPlaying !== false;
+}
+
+function playbackPositionSeconds(): number | null {
+    const position = appleMusicStore()?.audioElement?.currentTime;
+    return Number.isFinite(position) ? Number(position) : null;
+}
+
+function playbackEnded(): boolean {
+    return appleMusicStore()?.audioElement?.ended === true;
 }
 
 function attrsOf(item: MediaItem): Record<string, any> {
@@ -229,13 +239,45 @@ async function scrobbleTrack(track: ActiveTrack): Promise<void> {
     });
 }
 
+function updateElapsed(track: ActiveTrack, now = Date.now()): void {
+    const position = playbackPositionSeconds();
+    if (isPlaybackPlaying()) {
+        const attrs = attrsOf(track.item);
+        const durationSeconds = Number(attrs.durationInMillis ?? 0) / 1000;
+        track.elapsedSeconds += Math.max(0, (now - track.lastTickAt) / 1000);
+        if (durationSeconds > 0) track.elapsedSeconds = Math.min(track.elapsedSeconds, durationSeconds);
+    }
+    track.lastTickAt = now;
+    if (position !== null) track.lastPositionSeconds = position;
+}
+
+function finalizeElapsed(track: ActiveTrack, nextPositionSeconds: number | null): void {
+    const now = Date.now();
+    const wallDelta = Math.max(0, (now - track.lastTickAt) / 1000);
+    const attrs = attrsOf(track.item);
+    const durationSeconds = Number(attrs.durationInMillis ?? 0) / 1000;
+    let credit = 0;
+
+    if (nextPositionSeconds !== null) {
+        credit = Math.max(0, wallDelta - nextPositionSeconds);
+    } else if (playbackEnded() && durationSeconds > 0 && track.lastPositionSeconds !== null) {
+        credit = Math.max(0, durationSeconds - track.lastPositionSeconds);
+    }
+
+    track.elapsedSeconds += Math.min(credit, wallDelta);
+    if (durationSeconds > 0) track.elapsedSeconds = Math.min(track.elapsedSeconds, durationSeconds);
+    track.lastTickAt = now;
+}
+
 function startTrack(item: MediaItem, key: string): void {
+    const position = playbackPositionSeconds();
     const track: ActiveTrack = {
         key,
         item,
         listenedAt: Math.floor(Date.now() / 1000),
-        elapsedSeconds: 0,
+        elapsedSeconds: position !== null && position <= 3 ? position : 0,
         lastTickAt: Date.now(),
+        lastPositionSeconds: position,
         scrobbled: false,
         mbidsPromise: lookupForItem(item),
     };
@@ -254,22 +296,25 @@ function pollPlayback(): void {
     if (!item || !key) {
         const ended = activeTrack;
         activeTrack = null;
-        if (ended) void scrobbleTrack(ended);
+        if (ended) {
+            finalizeElapsed(ended, null);
+            void scrobbleTrack(ended);
+        }
         return;
     }
 
     if (activeTrack?.key === key) {
-        const now = Date.now();
-        if (isPlaybackPlaying()) {
-            activeTrack.elapsedSeconds += Math.max(0, (now - activeTrack.lastTickAt) / 1000);
-        }
-        activeTrack.lastTickAt = now;
+        updateElapsed(activeTrack);
         return;
     }
 
     const previous = activeTrack;
+    const nextPosition = playbackPositionSeconds();
     startTrack(item, key);
-    if (previous) void scrobbleTrack(previous);
+    if (previous) {
+        finalizeElapsed(previous, nextPosition);
+        void scrobbleTrack(previous);
+    }
 }
 
 export default {
