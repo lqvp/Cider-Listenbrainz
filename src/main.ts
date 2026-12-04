@@ -137,18 +137,20 @@ function buildTrackMetadata(item: MediaItem, clientName: string, mbids?: MBIDLoo
 }
 
 function listenBrainzUrl(path: string): string {
-    return `${useConfig().url.replace(/\/+$/, '')}${path}`;
+    const baseUrl = (useConfig().url.trim() || 'https://api.listenbrainz.org').replace(/\/+$/, '');
+    return `${baseUrl}${path}`;
 }
 
 async function submitListens(body: Record<string, any>): Promise<void> {
     const cfg = useConfig();
-    if (!cfg.enabled || !cfg.apiKey) return;
+    const apiKey = cfg.apiKey.trim();
+    if (!cfg.enabled || !apiKey) return;
     const response = await fetch(listenBrainzUrl('/1/submit-listens'), {
         method: 'POST',
         body: JSON.stringify(body),
         headers: {
             'Content-Type': 'application/json',
-            Authorization: `Token ${cfg.apiKey}`,
+            Authorization: `Token ${apiKey}`,
         },
     });
     if (!response.ok) {
