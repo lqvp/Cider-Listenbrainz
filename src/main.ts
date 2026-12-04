@@ -39,9 +39,7 @@ type ActiveTrack = {
     item: MediaItem;
     listenedAt: number;
     elapsedSeconds: number;
-    lastTickAt: number;
-    lastPositionSeconds: number | null;
-    wasPlaying: boolean;
+    playingSinceMs: number | null;
     scrobbled: boolean;
     mbidsPromise: Promise<MBIDLookupResult | null> | null;
 };
@@ -71,8 +69,45 @@ function playbackPositionSeconds(): number | null {
     return Number.isFinite(position) ? Number(position) : null;
 }
 
-function playbackEnded(): boolean {
-    return appleMusicStore()?.audioElement?.ended === true;
+function pausePlaybackSegment(track: ActiveTrack, atMs = Date.now()): void {
+    if (track.playingSinceMs === null) return;
+    track.elapsedSeconds += Math.max(0, (atMs - track.playingSinceMs) / 1000);
+    track.playingSinceMs = null;
+}
+
+function resumePlaybackSegment(track: ActiveTrack, atMs = Date.now()): void {
+    if (track.playingSinceMs === null) track.playingSinceMs = atMs;
+}
+
+function activeTrackMatchesCurrent(): boolean {
+    const item = nowPlayingItem();
+    return Boolean(activeTrack && item && trackKey(item) === activeTrack.key);
+}
+
+function handlePlaybackResume(): void {
+    if (activeTrack && activeTrackMatchesCurrent()) resumePlaybackSegment(activeTrack);
+}
+
+function handlePlaybackPause(): void {
+    if (activeTrack) pausePlaybackSegment(activeTrack);
+}
+
+let observedAudioElement: HTMLAudioElement | null = null;
+
+function ensureAudioListeners(): void {
+    const audio = appleMusicStore()?.audioElement as HTMLAudioElement | undefined;
+    if (!audio || audio === observedAudioElement) return;
+    if (observedAudioElement) {
+        observedAudioElement.removeEventListener('play', handlePlaybackResume);
+        observedAudioElement.removeEventListener('playing', handlePlaybackResume);
+        observedAudioElement.removeEventListener('pause', handlePlaybackPause);
+        observedAudioElement.removeEventListener('ended', handlePlaybackPause);
+    }
+    observedAudioElement = audio;
+    audio.addEventListener('play', handlePlaybackResume);
+    audio.addEventListener('playing', handlePlaybackResume);
+    audio.addEventListener('pause', handlePlaybackPause);
+    audio.addEventListener('ended', handlePlaybackPause);
 }
 
 function attrsOf(item: MediaItem): Record<string, any> {
@@ -240,50 +275,28 @@ async function scrobbleTrack(track: ActiveTrack): Promise<void> {
     });
 }
 
-function updateElapsed(track: ActiveTrack, now = Date.now()): void {
-    const position = playbackPositionSeconds();
-    const playing = isPlaybackPlaying();
-    if (playing) {
-        const attrs = attrsOf(track.item);
-        const durationSeconds = Number(attrs.durationInMillis ?? 0) / 1000;
-        track.elapsedSeconds += Math.max(0, (now - track.lastTickAt) / 1000);
-        if (durationSeconds > 0) track.elapsedSeconds = Math.min(track.elapsedSeconds, durationSeconds);
-    }
-    track.lastTickAt = now;
-    track.wasPlaying = playing;
-    if (position !== null) track.lastPositionSeconds = position;
+function syncPlaybackState(track: ActiveTrack): void {
+    if (isPlaybackPlaying()) resumePlaybackSegment(track);
+    else pausePlaybackSegment(track);
 }
 
 function finalizeElapsed(track: ActiveTrack, nextPositionSeconds: number | null): void {
     const now = Date.now();
-    const wallDelta = Math.max(0, (now - track.lastTickAt) / 1000);
-    const attrs = attrsOf(track.item);
-    const durationSeconds = Number(attrs.durationInMillis ?? 0) / 1000;
-    let credit = 0;
-
-    if (!track.wasPlaying) {
-        credit = 0;
-    } else if (nextPositionSeconds !== null) {
-        credit = Math.max(0, wallDelta - nextPositionSeconds);
-    } else if (playbackEnded() && durationSeconds > 0 && track.lastPositionSeconds !== null) {
-        credit = Math.max(0, durationSeconds - track.lastPositionSeconds);
-    }
-
-    track.elapsedSeconds += Math.min(credit, wallDelta);
-    if (durationSeconds > 0) track.elapsedSeconds = Math.min(track.elapsedSeconds, durationSeconds);
-    track.lastTickAt = now;
+    const endedAt = nextPositionSeconds !== null
+        ? Math.min(now, now - nextPositionSeconds * 1000)
+        : now;
+    pausePlaybackSegment(track, endedAt);
 }
 
 function startTrack(item: MediaItem, key: string): void {
     const position = playbackPositionSeconds();
+    const playing = isPlaybackPlaying();
     const track: ActiveTrack = {
         key,
         item,
         listenedAt: Math.floor(Date.now() / 1000),
         elapsedSeconds: position !== null && position <= 3 ? position : 0,
-        lastTickAt: Date.now(),
-        lastPositionSeconds: position,
-        wasPlaying: isPlaybackPlaying(),
+        playingSinceMs: playing ? Date.now() : null,
         scrobbled: false,
         mbidsPromise: lookupForItem(item),
     };
@@ -292,6 +305,7 @@ function startTrack(item: MediaItem, key: string): void {
 }
 
 function pollPlayback(): void {
+    ensureAudioListeners();
     if (!useConfig().enabled) {
         activeTrack = null;
         return;
@@ -310,7 +324,7 @@ function pollPlayback(): void {
     }
 
     if (activeTrack?.key === key) {
-        updateElapsed(activeTrack);
+        syncPlaybackState(activeTrack);
         return;
     }
 
@@ -351,6 +365,7 @@ export default {
             customElements.define(customElementName(_key), value)
         }
 
+        ensureAudioListeners();
         window.setInterval(pollPlayback, 2000);
         pollPlayback();
     },
