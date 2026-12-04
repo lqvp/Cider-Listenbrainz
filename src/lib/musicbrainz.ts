@@ -59,7 +59,13 @@ function saveCache(cache: MBIDCache): void {
 }
 
 function cacheKey(artistName: string, trackName: string, albumName?: string, isrc?: string): string {
-  if (isrc) return `isrc:${isrc.trim().toUpperCase()}`;
+  if (isrc) {
+    return [
+      'isrc',
+      isrc.trim().toUpperCase(),
+      albumName?.trim().toLowerCase() ?? '',
+    ].join('|');
+  }
   return [
     'text',
     artistName.trim().toLowerCase(),
@@ -133,7 +139,7 @@ function normalizeReleaseTitle(value: string): string {
 function matchingRelease(recording: RecordingSearchResult, albumName?: string) {
   const releases = recording.releases ?? [];
   if (!releases.length) return undefined;
-  if (!albumName) return releases[0];
+  if (!albumName) return releases.length === 1 ? releases[0] : undefined;
 
   const normalizedAlbum = normalizeReleaseTitle(albumName);
   const exact = releases.find(release => normalizeReleaseTitle(release.title ?? '') === normalizedAlbum);
@@ -199,6 +205,7 @@ async function searchRecording(
   artistName: string,
   trackName: string,
   albumName?: string,
+  matchAlbumName: string | undefined = albumName,
 ): Promise<MBIDLookupResult | null> {
   try {
     const parts = [
@@ -213,7 +220,7 @@ async function searchRecording(
     const recordings = (await response.json()).recordings as RecordingSearchResult[] | undefined;
     const recording = recordings?.[0];
     if (!recording || (recording.score ?? 0) < 85) return null;
-    return resultFromRecording(recording, albumName);
+    return resultFromRecording(recording, matchAlbumName);
   } catch (error) {
     console.debug('[ListenBrainz] MusicBrainz recording search failed', error);
     return null;
@@ -238,7 +245,7 @@ export async function lookupMBIDs(
   if (!result) {
     result = await searchRecording(artistName, trackName, albumName);
     if (!result && albumName) {
-      result = await searchRecording(artistName, trackName);
+      result = await searchRecording(artistName, trackName, undefined, albumName);
     }
     if (result) source = 'text-search';
   }
