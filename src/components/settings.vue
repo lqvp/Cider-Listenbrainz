@@ -8,6 +8,7 @@ const cfg = useConfig();
 const showToken = ref(false);
 const validationState = ref<'idle' | 'checking' | 'valid' | 'invalid' | 'error'>('idle');
 const validationMessage = ref('');
+let validationGeneration = 0;
 
 const apiUrl = computed(() => cfg.url?.replace(/\/+$/, '') || 'https://api.listenbrainz.org');
 const hasToken = computed(() => Boolean(cfg.apiKey?.trim()));
@@ -28,12 +29,15 @@ const validationText = computed(() => {
 });
 
 watch(() => [cfg.url, cfg.apiKey], () => {
+  validationGeneration += 1;
   validationState.value = 'idle';
   validationMessage.value = '';
 });
 
 async function validateToken() {
   if (!canValidate.value) return;
+  validationGeneration += 1;
+  const generation = validationGeneration;
   validationState.value = 'checking';
   validationMessage.value = '';
 
@@ -44,11 +48,13 @@ async function validateToken() {
       },
     });
     const data = await response.json().catch(() => ({}));
+    if (generation !== validationGeneration) return;
     validationState.value = response.ok && data.valid === true ? 'valid' : 'invalid';
     if (validationState.value === 'invalid') {
       validationMessage.value = data.error || data.message || 'Token was rejected';
     }
   } catch (error) {
+    if (generation !== validationGeneration) return;
     validationState.value = 'error';
     validationMessage.value = error instanceof Error ? error.message : 'Could not reach ListenBrainz';
   }
