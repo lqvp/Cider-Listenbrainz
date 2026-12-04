@@ -109,6 +109,8 @@ function ensureAudioListeners(): void {
         observedAudioElement.removeEventListener('pause', handlePlaybackPause);
         observedAudioElement.removeEventListener('ended', handlePlaybackPause);
         observedAudioElement.removeEventListener('seeking', handleSeeking);
+        observedAudioElement.removeEventListener('loadstart', handlePlaybackPause);
+        observedAudioElement.removeEventListener('emptied', handlePlaybackPause);
     }
     observedAudioElement = audio;
     audio.addEventListener('play', handlePlaybackResume);
@@ -116,6 +118,8 @@ function ensureAudioListeners(): void {
     audio.addEventListener('pause', handlePlaybackPause);
     audio.addEventListener('ended', handlePlaybackPause);
     audio.addEventListener('seeking', handleSeeking);
+    audio.addEventListener('loadstart', handlePlaybackPause);
+    audio.addEventListener('emptied', handlePlaybackPause);
 }
 
 function attrsOf(item: MediaItem): Record<string, any> {
