@@ -93,6 +93,12 @@ function handlePlaybackPause(): void {
 }
 
 let observedAudioElement: HTMLAudioElement | null = null;
+let lastPollCompletedAtMs = 0;
+let lastSeekAtMs = 0;
+
+function handleSeeking(): void {
+    lastSeekAtMs = Date.now();
+}
 
 function ensureAudioListeners(): void {
     const audio = appleMusicStore()?.audioElement as HTMLAudioElement | undefined;
@@ -102,12 +108,14 @@ function ensureAudioListeners(): void {
         observedAudioElement.removeEventListener('playing', handlePlaybackResume);
         observedAudioElement.removeEventListener('pause', handlePlaybackPause);
         observedAudioElement.removeEventListener('ended', handlePlaybackPause);
+        observedAudioElement.removeEventListener('seeking', handleSeeking);
     }
     observedAudioElement = audio;
     audio.addEventListener('play', handlePlaybackResume);
     audio.addEventListener('playing', handlePlaybackResume);
     audio.addEventListener('pause', handlePlaybackPause);
     audio.addEventListener('ended', handlePlaybackPause);
+    audio.addEventListener('seeking', handleSeeking);
 }
 
 function attrsOf(item: MediaItem): Record<string, any> {
@@ -282,8 +290,9 @@ function syncPlaybackState(track: ActiveTrack): void {
 
 function finalizeElapsed(track: ActiveTrack, nextPositionSeconds: number | null): void {
     const now = Date.now();
-    const endedAt = nextPositionSeconds !== null
-        ? Math.min(now, now - nextPositionSeconds * 1000)
+    const positionIsReliable = nextPositionSeconds !== null && lastSeekAtMs <= lastPollCompletedAtMs;
+    const endedAt = positionIsReliable
+        ? Math.min(now, now - (nextPositionSeconds as number) * 1000)
         : now;
     pausePlaybackSegment(track, endedAt);
 }
@@ -305,35 +314,39 @@ function startTrack(item: MediaItem, key: string): void {
 }
 
 function pollPlayback(): void {
-    ensureAudioListeners();
-    if (!useConfig().enabled) {
-        activeTrack = null;
-        return;
-    }
-    const item = nowPlayingItem();
-    const key = item ? trackKey(item) : null;
-
-    if (!item || !key) {
-        const ended = activeTrack;
-        activeTrack = null;
-        if (ended) {
-            finalizeElapsed(ended, null);
-            void scrobbleTrack(ended);
+    try {
+        ensureAudioListeners();
+        if (!useConfig().enabled) {
+            activeTrack = null;
+            return;
         }
-        return;
-    }
+        const item = nowPlayingItem();
+        const key = item ? trackKey(item) : null;
 
-    if (activeTrack?.key === key) {
-        syncPlaybackState(activeTrack);
-        return;
-    }
+        if (!item || !key) {
+            const ended = activeTrack;
+            activeTrack = null;
+            if (ended) {
+                finalizeElapsed(ended, null);
+                void scrobbleTrack(ended);
+            }
+            return;
+        }
 
-    const previous = activeTrack;
-    const nextPosition = playbackPositionSeconds();
-    startTrack(item, key);
-    if (previous) {
-        finalizeElapsed(previous, nextPosition);
-        void scrobbleTrack(previous);
+        if (activeTrack?.key === key) {
+            syncPlaybackState(activeTrack);
+            return;
+        }
+
+        const previous = activeTrack;
+        const nextPosition = playbackPositionSeconds();
+        startTrack(item, key);
+        if (previous) {
+            finalizeElapsed(previous, nextPosition);
+            void scrobbleTrack(previous);
+        }
+    } finally {
+        lastPollCompletedAtMs = Date.now();
     }
 }
 
