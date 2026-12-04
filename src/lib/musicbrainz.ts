@@ -117,9 +117,11 @@ function storeCachedMBIDs(
 }
 
 async function rateLimitedFetch(url: string): Promise<Response> {
-  const wait = MIN_REQUEST_INTERVAL - (Date.now() - lastRequestTime);
+  const now = Date.now();
+  const slot = Math.max(now, lastRequestTime + MIN_REQUEST_INTERVAL);
+  lastRequestTime = slot;
+  const wait = slot - now;
   if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
-  lastRequestTime = Date.now();
   return fetch(url, {
     headers: {
       Accept: 'application/json',
