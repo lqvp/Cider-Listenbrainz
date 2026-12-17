@@ -23,7 +23,7 @@
     "@vitejs/plugin-vue": "^6.0",
     "adm-zip": "^0.6.1",
     "pinia": "^4.0",
-    "sass": "^1.94.2",
+    "sass": "^2.0.0",
     "tsx": "^4.20.6",
     "typescript": "^6.0.2",
     "unplugin-auto-import": "^21.0",
