@@ -21,7 +21,7 @@
     "@types/lodash": "^4.17.21",
     "@types/node": "^26.0",
     "@vitejs/plugin-vue": "^6.0",
-    "adm-zip": "^0.6.1",
+    "adm-zip": "^0.7.0",
     "pinia": "^4.0",
     "sass": "^1.94.2",
     "tsx": "^4.20.6",
